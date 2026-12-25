@@ -3,12 +3,13 @@
 import { useState } from "react";
 import { GlassButton } from "@/components/ui/glass-button";
 import { Check } from "lucide-react";
+import { getShortUrl } from "@/lib/url-helper";
 
 export default function CopyButton({ slug }: { slug: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    const fullUrl = `BEM-Unsoed.com/${slug}`; // ${window.location.origin}/${slug}
+    const fullUrl = getShortUrl(slug);
     await navigator.clipboard.writeText(fullUrl);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);

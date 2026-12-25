@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import pool from "@/lib/db";
 import { z } from "zod";
+import crypto from "crypto";
+import {
+  DATABASE_ACCESS_COOKIE_NAME,
+  SUPER_ADMIN_COOKIE_NAME,
+  hasDatabaseAccess,
+} from "@/lib/admin-auth";
+import { isReservedSlug } from "@/lib/reserved-slugs";
 
 const createLinkSchema = z.object({
   urlAsli: z
@@ -19,22 +26,13 @@ const createLinkSchema = z.object({
     .max(50, { message: "Slug maksimal 50 karakter." })
     .regex(/^[a-zA-Z0-9-]+$/, {
       message: "Slug hanya boleh berisi huruf, angka, dan strip (-).",
+    })
+    .refine((val) => !isReservedSlug(val), {
+      message: "Slug ini digunakan oleh halaman resmi bem-unsoed.com atau sistem dan tidak boleh dipakai.",
     }),
   lembaga: z.string().min(1, { message: "Silakan pilih lembaga." }),
-  password: z.string().min(1, { message: "Password wajib diisi." }),
+  password: z.string().optional(),
 });
-
-const getSupabaseServerClient = () => {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!supabaseUrl || (!serviceRoleKey && !anonKey)) {
-    return null;
-  }
-
-  return createClient(supabaseUrl, serviceRoleKey || anonKey || "");
-};
 
 export async function POST(request: NextRequest) {
   try {
@@ -48,26 +46,27 @@ export async function POST(request: NextRequest) {
 
     const { urlAsli, slug, lembaga, password } = parsed.data;
     const expectedPassword = process.env.ADMIN_EDIT_PASSWORD;
+    const expectedSuperPassword = process.env.SUPER_ADMIN_EDIT_PASSWORD;
 
-    if (!expectedPassword) {
-      return NextResponse.json(
-        { message: "ADMIN_EDIT_PASSWORD belum dikonfigurasi." },
-        { status: 500 },
-      );
-    }
+    const adminCookie = request.cookies.get(DATABASE_ACCESS_COOKIE_NAME)?.value;
+    const superCookie = request.cookies.get(SUPER_ADMIN_COOKIE_NAME)?.value;
+    const isAuthedByCookie = hasDatabaseAccess(adminCookie, superCookie);
 
-    if (password !== expectedPassword) {
+    const isPasswordValid =
+      Boolean(password) &&
+      (password === expectedPassword || password === expectedSuperPassword);
+
+    if (!isAuthedByCookie && !isPasswordValid) {
       return NextResponse.json(
-        { message: "Hanya admin BEM yang diperbolehkan membuat link." },
+        { message: "Hanya admin BEM yang diperbolehkan membuat link. Silakan masukkan password admin." },
         { status: 401 },
       );
     }
 
-    const supabase = getSupabaseServerClient();
-    if (!supabase) {
+    if (isReservedSlug(slug)) {
       return NextResponse.json(
-        { message: "Konfigurasi Supabase di server belum lengkap." },
-        { status: 500 },
+        { message: "Slug ini digunakan oleh halaman resmi bem-unsoed.com atau sistem dan tidak boleh dipakai." },
+        { status: 400 }
       );
     }
 
@@ -75,16 +74,17 @@ export async function POST(request: NextRequest) {
       ? urlAsli
       : `https://${urlAsli}`;
 
-    const { error } = await supabase.from("links").insert([
-      {
-        url_asli: finalUrl,
-        slug,
-        lembaga,
-      },
-    ]);
+    const id = crypto.randomUUID();
 
-    if (error) {
-      if (error.code === "23505") {
+    try {
+      await pool.query(
+        "INSERT INTO links (id, url_asli, slug, lembaga, jumlah_klik) VALUES (?, ?, ?, ?, 0)",
+        [id, finalUrl, slug, lembaga]
+      );
+
+      return NextResponse.json({ message: "Berhasil membuat link." });
+    } catch (dbError: any) {
+      if (dbError.code === "ER_DUP_ENTRY") {
         return NextResponse.json(
           { message: "Slug ini sudah digunakan. Silakan pilih slug lain." },
           { status: 409 },
@@ -92,12 +92,10 @@ export async function POST(request: NextRequest) {
       }
 
       return NextResponse.json(
-        { message: `Gagal membuat link: ${error.message}` },
+        { message: `Gagal membuat link: ${dbError.message}` },
         { status: 500 },
       );
     }
-
-    return NextResponse.json({ message: "Berhasil membuat link." });
   } catch {
     return NextResponse.json(
       { message: "Terjadi kesalahan server saat memproses pembuatan link." },
